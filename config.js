@@ -6,6 +6,7 @@ const CONFIG = {
   SCRIPT_DEPLOYMENT_ID: 'AKfycbzfXVv-W7qOjngDv2lOkIWgRTbtpleyzfX2WNL9ApUc9NAEs1Dkmj0VN6ojZvtJuf_u',
 
   // Apps Script本体が必要とするスコープ
+  AUTH_WORKER_URL: 'https://mirel-map-auth.risonowa-system.workers.dev',
   SCOPES: 'https://www.googleapis.com/auth/spreadsheets'
 };
 

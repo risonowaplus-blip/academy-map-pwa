@@ -429,8 +429,8 @@ var gradeOptions = [
 /* =========================================================
    Mirel Map アプリバージョン
    ========================================================= */
-var MIREL_APP_VERSION = '2026.10.11-50';
-var MIREL_APP_BUILD = '20261011-50';
+var MIREL_APP_VERSION = '2026.12.17-54';
+var MIREL_APP_BUILD = '20261217-54';
 
 
 
@@ -700,168 +700,8 @@ function waitForGoogleIdentity(callback) {
 
 
 function initializeGoogleTokenClient() {
-
-
-
-
-  tokenClient =
-    google.accounts.oauth2.initTokenClient({
-
-
-
-
-      client_id: CONFIG.GOOGLE_CLIENT_ID,
-
-
-
-
-      scope: CONFIG.SCOPES,
-
-
-
-
-      callback:
-        function(resp) {
-
-
-
-
-          if (resp.error) {
-
-
-
-
-            if (pendingTokenReject) {
-
-
-
-
-              pendingTokenReject(
-                new Error(
-                  resp.error_description ||
-                  resp.error
-                )
-              );
-
-
-
-
-            }
-
-
-
-
-            clearPendingTokenPromise();
-
-
-
-
-            return;
-          }
-
-
-
-
-          accessToken =
-            resp.access_token ||
-            '';
-
-
-
-
-          var expiresIn =
-            Number(
-              resp.expires_in ||
-              3600
-            );
-
-
-
-
-          accessTokenExpiresAt =
-            Date.now() +
-            expiresIn * 1000 -
-            60000;
-
-
-
-
-          try {
-
-
-
-
-            localStorage.setItem(
-              STORAGE_TOKEN,
-              accessToken
-            );
-
-
-
-
-            localStorage.setItem(
-              STORAGE_EXPIRES,
-              String(
-                accessTokenExpiresAt
-              )
-            );
-
-
-
-
-            localStorage.setItem(
-              STORAGE_AUTHORIZED,
-              '1'
-            );
-
-
-
-
-          } catch (e) {}
-
-
-
-
-          if (pendingTokenResolve) {
-
-
-
-
-            pendingTokenResolve(
-              accessToken
-            );
-
-
-
-
-          }
-
-
-
-
-          clearPendingTokenPromise();
-
-
-
-
-        }
-
-
-
-
-    });
-
-
-
-
+  MirelPersistentAuth.init();
 }
-
-
-
-
-
-
-
 
 function clearPendingTokenPromise() {
 
@@ -911,266 +751,47 @@ function configReady() {
 
 
 
-async function restoreOrLogin() {
-
-
-
-
-  var savedToken = '';
-  var savedExpiresAt = 0;
-
-
-
-
-  try {
-
-
-
-
-    savedToken =
-      localStorage.getItem(
-        STORAGE_TOKEN
-      ) || '';
-
-
-
-
-    savedExpiresAt =
-      Number(
-        localStorage.getItem(
-          STORAGE_EXPIRES
-        ) || 0
-      );
-
-
-
-
-  } catch (e) {}
-
-
-
-
-  if (
-    savedToken &&
-    savedExpiresAt > Date.now()
-  ) {
-
-
-
-
-    accessToken =
-      savedToken;
-
-
-
-
-    accessTokenExpiresAt =
-      savedExpiresAt;
-
-
-
-
-    await startApp();
-
-
-
-
-    return;
-
-
-
-
-  }
-
-
-
-
-  /*
-   * 起動時の無操作トークン再取得は行わない。
-   * Android/Samsung Internet等ではバックグラウンドの
-   * OAuthポップアップ扱いとなり、
-   * 「ポップアップがブロックされました」が出るため。
-   * 有効期限切れ時はログイン画面を表示し、
-   * ユーザーのタップ操作から再認証する。
-   */
-  clearAccessToken();
+function mirelAuthScreen(message, retry) {
   showLoginScreen();
-
-
-
-
+  document.getElementById('authMessage').textContent = message || '';
+  document.getElementById('loginButton').textContent = retry ? '再試行' : 'Googleでログイン';
+  document.getElementById('authDescription').textContent = retry ? 'ログイン状態を確認できませんでした。通信状況をご確認ください。' : 'Googleアカウントでログインして人物情報を開きます。';
 }
-
-
-
-
-
-
-
-
-function requestGoogleToken(promptMode) {
-
-
-
-
-  return new Promise(
-    function(resolve, reject) {
-
-
-
-
-      if (!tokenClient) {
-
-
-
-
-        reject(
-          new Error(
-            'Googleログインの準備ができていません。'
-          )
-        );
-
-
-
-
-        return;
-      }
-
-
-
-
-      pendingTokenResolve = resolve;
-      pendingTokenReject = reject;
-
-
-
-
-      try {
-
-
-
-
-        tokenClient.requestAccessToken({
-          prompt: promptMode
-        });
-
-
-
-
-      } catch (e) {
-
-
-
-
-        clearPendingTokenPromise();
-
-
-
-
-        reject(e);
-
-
-
-
-      }
-
-
-
-
-    }
-  );
-
-
-
-
+async function restoreOrLogin() {
+  // Old short-lived tokens cannot be converted to offline grants.
+  clearAccessToken();
+  if (!MirelPersistentAuth.hasSession()) {
+    mirelAuthScreen('', false);
+    return;
+  }
+  setLoading(true);
+  try {
+    await MirelPersistentAuth.refresh();
+    await startApp();
+  } catch(e) {
+    mirelAuthScreen(e.message, MirelPersistentAuth.hasSession());
+  } finally {
+    setLoading(false);
+  }
 }
-
-
-
-
-
-
-
 
 async function login() {
-
-
-
-
-  setLoading(true);
+  if (MirelPersistentAuth.hasSession()) return restoreOrLogin();
+  if (mirelInteractiveLoginActive) return;
   mirelInteractiveLoginActive = true;
-  mirelInteractiveAuthRetryUsed = false;
-
-
-
-
+  setLoading(true);
   try {
-
-
-
-
-    await requestGoogleToken(
-      'select_account'
-    );
-
-
-
-
-    /*
-     * ここで取得したトークンを使ってそのまま初期化する。
-     * 初回API呼び出しだけ401になった場合は runScript() 側で
-     * 1度だけ無表示再取得して再試行する。
-     */
+    await MirelPersistentAuth.login();
+    // Never render a snapshot belonging to the prior Google account.
+    mirelClearUserLocalCache();
     await startApp();
-
-
-
-
-    if (accessToken) {
-      showAppScreen();
-    }
-
-
-
-
   } catch (e) {
-
-
-
-
-    if (!accessToken) {
-      showLoginScreen();
-    } else {
-      handleError(e);
-    }
-
-
-
-
+    mirelAuthScreen(e.message, MirelPersistentAuth.hasSession());
   } finally {
-
-
-
-
     mirelInteractiveLoginActive = false;
     setLoading(false);
-
-
-
-
   }
-
-
-
-
 }
-
-
-
-
-
-
-
 
 function showLoginScreen() {
 
@@ -1309,23 +930,14 @@ async function runScript(
 
 
 
-  if (!accessToken) {
-
-
-
-
-    throw new Error(
-      'Googleログインが必要です。'
-    );
-
-
-
-
+  try {
+    await MirelPersistentAuth.refresh();
+  } catch (e) {
+    if (e.status === 401 && !MirelPersistentAuth.hasSession()) mirelAuthScreen(e.message, false);
+    throw e;
   }
 
-
-
-
+  var mirelRequestSession = MirelPersistentAuth.sessionVersion();
   var response =
     await fetch(
 
@@ -1415,67 +1027,18 @@ async function runScript(
 
 
 
-  if (
-    response.status === 401
-  ) {
-
-
-
-
-    /*
-     * Googleログイン直後に401が返った場合でも、
-     * ここでGoogle認証画面をもう一度出さない。
-     * 同じアクセストークンのまま1度だけ再試行する。
-     * これにより「Googleでログイン」が二重に表示されるのを防ぐ。
-     */
-    if (
-      !retried &&
-      mirelInteractiveLoginActive &&
-      accessToken
-    ) {
-
-
-
-
-      try {
-        await new Promise(function(resolve) {
-          setTimeout(resolve, 350);
-        });
-
-
-
-
-        return await runScript(
-          functionName,
-          parameters,
-          true
-        );
-      } catch (retryError) {
-        /* 下の通常401処理へ */
+  if (mirelRequestSession !== MirelPersistentAuth.sessionVersion()) throw new Error('ログイン状態が変更されました。');
+  if (response.status === 401) {
+    if (!retried) {
+      try { await MirelPersistentAuth.refresh(true); }
+      catch(e) {
+        if (e.status === 401 && !MirelPersistentAuth.hasSession()) mirelAuthScreen(e.message, false);
+        throw e;
       }
+      return runScript(functionName, parameters, true);
     }
-
-
-
-
-    clearAccessToken();
-    showLoginScreen();
-
-
-
-
-    throw new Error(
-      'Googleログインの有効期限が切れました。Googleでログインを押してください。'
-    );
-
-
-
-
+    throw new Error('Google APIの認証を更新しても接続できませんでした。Google側のアクセス権をご確認ください。');
   }
-
-
-
-
   var mirelFetchFinishedAt =
     mirelPerfNow();
 
@@ -22333,7 +21896,7 @@ function mirelClearUserLocalCache() {
 
 
 function mirelLogoutAndSwitchAccount() {
-  clearAccessToken();
+  MirelPersistentAuth.logout();
   try { localStorage.removeItem(STORAGE_AUTHORIZED); } catch (e) {}
   mirelClearUserLocalCache();
 
@@ -22349,7 +21912,7 @@ function mirelLogoutAndSwitchAccount() {
 
 
 
-  showLoginScreen();
+  mirelAuthScreen('', false);
 
 
 
