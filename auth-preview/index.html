@@ -1,0 +1,115 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Mirel Map 認証確認</title><style>body{font:16px system-ui,sans-serif;background:#f2f6f8;margin:0;padding:24px;color:#24333e}main{max-width:480px;margin:32px auto;background:white;border:1px solid #dce7ec;border-radius:16px;padding:24px}h1{font-size:24px}button{display:block;width:100%;padding:14px;margin:12px 0;border-radius:10px;border:1px solid #a8bec9;background:#fff;color:#263946;font:inherit}button.primary{background:#30647a;color:#fff}button:disabled{opacity:.5}#status{white-space:pre-wrap;line-height:1.65;background:#edf4f7;padding:16px;border-radius:8px}</style></head><body><main><h1>Mirel Map 認証確認</h1><p>ログインの維持を確認するためのテストです。登録データの変更は行いません。</p><div id="status" role="status">Google認証を準備中…</div><button id="login" class="primary" disabled>Googleでログイン</button><button id="reload">画面を再読み込みして確認</button><a href="../">既存のMirel Mapへ戻る</a></main><script>const CONFIG = {
+  // Google Cloudで作成した「ウェブ アプリケーション」のOAuth 2.0 クライアントID
+  GOOGLE_CLIENT_ID: '532810965256-b4ombqcqae9nd4krbilr1qqf66gp16i4.apps.googleusercontent.com',
+
+  // Apps Scriptを「API実行可能ファイル」としてデプロイしたときのデプロイID
+  SCRIPT_DEPLOYMENT_ID: 'AKfycbzfXVv-W7qOjngDv2lOkIWgRTbtpleyzfX2WNL9ApUc9NAEs1Dkmj0VN6ojZvtJuf_u',
+
+  // Apps Script本体が必要とするスコープ
+  AUTH_WORKER_URL: 'https://mirel-map-auth.risonowa-system.workers.dev',
+  SCOPES: 'https://www.googleapis.com/auth/spreadsheets'
+};
+
+
+var accessToken='',accessTokenExpiresAt=0;
+function clearAccessToken(){accessToken='';accessTokenExpiresAt=0;}
+/* Persistent OAuth session. Google refresh tokens stay on the server. */
+(function () {
+  "use strict";
+  const STORAGE="mirelPersistentSessionV1";
+  let client, pending, activeRefresh, epoch=0;
+  function session(){try{return localStorage.getItem(STORAGE)||"";}catch{return "";}}
+  function remove(){try{localStorage.removeItem(STORAGE);}catch{}}
+  function failure(message,status){const e=new Error(message);e.status=status;return e;}
+  async function call(path,body,token,keepalive=false){
+    const headers={"Content-Type":"application/json","X-Requested-With":"XmlHttpRequest"};
+    if(token)headers.Authorization="Bearer "+token;
+    const response=await fetch(CONFIG.AUTH_WORKER_URL+path,{method:"POST",headers,body:JSON.stringify(body||{}),cache:"no-store",credentials:"omit",keepalive,signal:keepalive?undefined:AbortSignal.timeout(20000)});
+    const data=await response.json();
+    if(!response.ok)throw failure(data.error==="refresh_token_missing"?"Googleの継続アクセスの許可を取得できませんでした。Googleアカウントのアクセス権を確認してください。":"認証情報を取得できませんでした。",response.status);
+    return data;
+  }
+  function install(data){
+    if(!data.access_token || !(Number(data.expires_in)>60))throw failure("認証情報が無効です。",503);
+    accessToken=data.access_token;
+    accessTokenExpiresAt=Date.now()+(Number(data.expires_in)-60)*1000;
+  }
+  function init(){
+    client=google.accounts.oauth2.initCodeClient({
+      client_id:CONFIG.GOOGLE_CLIENT_ID,scope:CONFIG.SCOPES,ux_mode:"popup",select_account:true,
+      callback:r=>{const p=pending;pending=null;if(p)r.code?p.resolve(r.code):p.reject(failure("Googleログインが中断されました。",400));},
+      error_callback:()=>{const p=pending;pending=null;if(p)p.reject(failure("Googleログインを完了できませんでした。",400));}
+    });
+  }
+  function code(){
+    return new Promise((resolve,reject)=>{
+      if(pending)return reject(failure("ログイン処理中です。",409));
+      pending={resolve,reject};
+      try{client.requestCode();}catch(e){pending=null;reject(e);}
+    });
+  }
+  async function login(){
+    const current=++epoch;
+    const authCode=await code();
+    const data=await call("/exchange",{code:authCode});
+    if(epoch!==current){if(data.session)try{await call("/logout",{},data.session,true);}catch{};throw failure("ログインが中断されました。",400);}
+    if(!/^[0-9a-f]{64}$/.test(data.session||""))throw failure("ログイン情報が無効です。",503);
+    const previous=session();
+    try{localStorage.setItem(STORAGE,data.session);}catch(e){try{await call("/logout",{},data.session,true);}catch{};throw failure("端末にログイン状態を保存できません。",503);}
+    if(previous && previous!==data.session)call("/logout",{},previous,true).catch(()=>{});
+    install(data);
+  }
+  function refresh(force=false){
+    if(!force && accessToken && accessTokenExpiresAt>Date.now())return Promise.resolve();
+    if(activeRefresh)return activeRefresh;
+    const token=session(), current=epoch;
+    if(!token)return Promise.reject(failure("Googleログインが必要です。",401));
+    activeRefresh=(async()=>{
+      try{
+        const data=await call("/refresh",{},token);
+        if(current!==epoch || session()!==token)throw failure("ログイン状態が変更されました。",401);
+        install(data);
+      }catch(e){
+        if(e.status===401 && current===epoch && session()===token){remove();clearAccessToken();}
+        throw e;
+      }finally{activeRefresh=null;}
+    })();
+    return activeRefresh;
+  }
+  function logout(){
+    const token=session();
+    ++epoch;remove();clearAccessToken();
+    if(token)call("/logout",{},token,true).catch(()=>{});
+  }
+  window.addEventListener("storage",event=>{
+    if(event.key===STORAGE || event.key===null){
+      ++epoch;clearAccessToken();window.location.reload();
+    }
+  });
+  window.MirelPersistentAuth={init,login,refresh,logout,hasSession:()=>!!session(),sessionVersion:()=>epoch};
+})();
+
+const statusEl=document.getElementById('status'),loginBtn=document.getElementById('login');
+function status(message){statusEl.textContent=message;}
+async function verify(label){
+ const response=await fetch('https://script.googleapis.com/v1/scripts/'+encodeURIComponent(CONFIG.SCRIPT_DEPLOYMENT_ID)+':run',{method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},body:JSON.stringify({function:'getInitialData',parameters:[]})});
+ const result=await response.json();
+ if(!response.ok||result.error)throw Error('Google APIの接続確認に失敗しました（'+response.status+'）。');
+ status(label+'\nGoogle API：正常\nログイン情報が保存されました。');
+ loginBtn.disabled=true;
+}
+async function init(){
+ MirelPersistentAuth.init();
+ if(MirelPersistentAuth.hasSession()){
+  try{await MirelPersistentAuth.refresh();await verify('ログイン状態の自動復元：成功');}
+  catch(e){status('自動復元の確認：'+e.message);loginBtn.disabled=MirelPersistentAuth.hasSession();}
+ }else{status('初回ログインが必要です。');loginBtn.disabled=false;}
+}
+loginBtn.onclick=async()=>{
+ loginBtn.disabled=true;status('Google認証中…');
+ try{await MirelPersistentAuth.login();await verify('Googleログイン：成功');}
+ catch(e){status('認証の確認：'+e.message);loginBtn.disabled=MirelPersistentAuth.hasSession();}
+};
+document.getElementById('reload').onclick=()=>location.reload();
+window.init=init;
+</script><script src="https://accounts.google.com/gsi/client" onload="init()" onerror="status('Google認証ライブラリの読み込みに失敗しました。')" async defer></script></body></html>
