@@ -1,0 +1,13 @@
+name = "mirel-map-auth"
+main = "worker.mjs"
+compatibility_date = "2026-12-17"
+
+# Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and SESSION_ENCRYPTION_KEY as secrets.
+# Replace the D1 ID with the actual database ID before deployment.
+[[d1_databases]]
+binding = "DB"
+database_name = "mirel-map-auth"
+database_id = "REPLACE_WITH_D1_ID"
+
+[triggers]
+crons = ["0 3 * * *"]
