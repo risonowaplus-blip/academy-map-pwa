@@ -7,7 +7,7 @@ compatibility_date = "2026-12-17"
 [[d1_databases]]
 binding = "DB"
 database_name = "mirel-map-auth"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "821ce2e6-5daf-4f1f-8596-da86227db3ce"
 
 [triggers]
 crons = ["0 3 * * *"]
